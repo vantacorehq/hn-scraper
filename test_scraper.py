@@ -52,6 +52,9 @@ class ScrapeSafetyTests(unittest.TestCase):
         <tr class="athing">
           <span class="titleline"><a href="https://example.com/safe">safe</a></span>
         </tr>
+        <tr class="athing">
+          <span class="titleline"><a href="http://[::1">malformed</a></span>
+        </tr>
         """
         stories = parse_stories(html)
         self.assertEqual([story["title"] for story in stories], ["safe"])
