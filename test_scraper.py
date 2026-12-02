@@ -1,5 +1,7 @@
 """Offline parser checks. The fixture is checked in; nothing is downloaded."""
 import unittest
+
+import requests
 from pathlib import Path
 
 from scraper import BASE_URL, fetch_page, get_next_page_url, parse_stories, scrape_pages
@@ -59,6 +61,24 @@ class ScrapeSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch_page("https://example.net/not-hn")
 
+    def test_fetch_rejects_redirect_responses(self):
+        class RedirectResponse:
+            status_code = 302
+            text = ""
+
+            def raise_for_status(self):
+                return None
+
+        class RedirectSession:
+            def get(self, url, **kwargs):
+                self.allow_redirects = kwargs["allow_redirects"]
+                return RedirectResponse()
+
+        session = RedirectSession()
+        with self.assertRaises(requests.HTTPError):
+            fetch_page(BASE_URL, session=session)
+        self.assertFalse(session.allow_redirects)
+
     def test_scrape_pages_validates_page_count_and_delay(self):
         with self.assertRaises(ValueError):
             scrape_pages(0, 0)
@@ -75,8 +95,9 @@ class ScrapeSafetyTests(unittest.TestCase):
         """
 
         class Response:
-            def __init__(self, text):
+            def __init__(self, text, status_code=200):
                 self.text = text
+                self.status_code = status_code
 
             def raise_for_status(self):
                 return None
@@ -86,8 +107,8 @@ class ScrapeSafetyTests(unittest.TestCase):
                 self.calls = []
                 self.pages = [FIXTURE.read_text(encoding="utf-8"), second_page]
 
-            def get(self, url, headers, timeout):
-                self.calls.append((url, headers, timeout))
+            def get(self, url, headers, timeout, allow_redirects):
+                self.calls.append((url, headers, timeout, allow_redirects))
                 return Response(self.pages.pop(0))
 
         session = Session()
@@ -96,6 +117,7 @@ class ScrapeSafetyTests(unittest.TestCase):
         self.assertEqual(len(session.calls), 2)
         self.assertEqual(session.calls[0][0], BASE_URL)
         self.assertEqual(session.calls[1][0], BASE_URL + "news?p=2")
+        self.assertTrue(all(call[3] is False for call in session.calls))
         self.assertEqual(len(stories), 4)
 
 
