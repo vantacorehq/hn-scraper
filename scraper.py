@@ -41,7 +41,14 @@ def fetch_page(url: str, session=None) -> str:
     if not _is_hn_page_url(url):
         raise ValueError(f"Refusing to fetch a non-Hacker-News page: {url!r}")
     client = session if session is not None else requests
-    response = client.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+    response = client.get(
+        url, headers=HEADERS, timeout=REQUEST_TIMEOUT, allow_redirects=False
+    )
+    if 300 <= response.status_code < 400:
+        raise requests.HTTPError(
+            f"Refusing unexpected redirect from Hacker News (HTTP {response.status_code})",
+            response=response,
+        )
     response.raise_for_status()
     return response.text
 
