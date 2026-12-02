@@ -4,7 +4,7 @@ import unittest
 import requests
 from pathlib import Path
 
-from scraper import BASE_URL, fetch_page, get_next_page_url, parse_stories, scrape_pages
+from scraper import BASE_URL, MAX_PAGE_BYTES, fetch_page, get_next_page_url, parse_stories, scrape_pages
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hn_frontpage.html"
 
@@ -69,7 +69,14 @@ class ScrapeSafetyTests(unittest.TestCase):
     def test_fetch_rejects_redirect_responses(self):
         class RedirectResponse:
             status_code = 302
-            text = ""
+            encoding = "utf-8"
+            apparent_encoding = "utf-8"
+
+            def iter_content(self, chunk_size):
+                return iter(())
+
+            def close(self):
+                pass
 
             def raise_for_status(self):
                 return None
@@ -77,12 +84,42 @@ class ScrapeSafetyTests(unittest.TestCase):
         class RedirectSession:
             def get(self, url, **kwargs):
                 self.allow_redirects = kwargs["allow_redirects"]
+                self.stream = kwargs["stream"]
                 return RedirectResponse()
 
         session = RedirectSession()
         with self.assertRaises(requests.HTTPError):
             fetch_page(BASE_URL, session=session)
         self.assertFalse(session.allow_redirects)
+        self.assertTrue(session.stream)
+
+    def test_fetch_rejects_oversized_pages_and_closes_response(self):
+        class LargeResponse:
+            status_code = 200
+            encoding = "utf-8"
+            apparent_encoding = "utf-8"
+
+            def __init__(self):
+                self.closed = False
+
+            def iter_content(self, chunk_size):
+                yield b"x" * (MAX_PAGE_BYTES + 1)
+
+            def close(self):
+                self.closed = True
+
+            def raise_for_status(self):
+                return None
+
+        class LargeSession:
+            def get(self, url, **kwargs):
+                self.response = LargeResponse()
+                return self.response
+
+        session = LargeSession()
+        with self.assertRaises(ValueError):
+            fetch_page(BASE_URL, session=session)
+        self.assertTrue(session.response.closed)
 
     def test_scrape_pages_validates_page_count_and_delay(self):
         with self.assertRaises(ValueError):
@@ -105,6 +142,17 @@ class ScrapeSafetyTests(unittest.TestCase):
             def __init__(self, text, status_code=200):
                 self.text = text
                 self.status_code = status_code
+                self.encoding = "utf-8"
+                self.apparent_encoding = "utf-8"
+                self.closed = False
+
+            def iter_content(self, chunk_size):
+                encoded = self.text.encode("utf-8")
+                for offset in range(0, len(encoded), chunk_size):
+                    yield encoded[offset : offset + chunk_size]
+
+            def close(self):
+                self.closed = True
 
             def raise_for_status(self):
                 return None
@@ -114,8 +162,8 @@ class ScrapeSafetyTests(unittest.TestCase):
                 self.calls = []
                 self.pages = [FIXTURE.read_text(encoding="utf-8"), second_page]
 
-            def get(self, url, headers, timeout, allow_redirects):
-                self.calls.append((url, headers, timeout, allow_redirects))
+            def get(self, url, headers, timeout, allow_redirects, stream):
+                self.calls.append((url, headers, timeout, allow_redirects, stream))
                 return Response(self.pages.pop(0))
 
         session = Session()
@@ -125,6 +173,7 @@ class ScrapeSafetyTests(unittest.TestCase):
         self.assertEqual(session.calls[0][0], BASE_URL)
         self.assertEqual(session.calls[1][0], BASE_URL + "news?p=2")
         self.assertTrue(all(call[3] is False for call in session.calls))
+        self.assertTrue(all(call[4] is True for call in session.calls))
         self.assertEqual(len(stories), 4)
 
 
