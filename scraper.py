@@ -1,138 +1,200 @@
-"""
-web-scraper-toolkit
---------------------
-Собирает заголовки и ссылки постов с главной страницы
-https://news.ycombinator.com и сохраняет результат в CSV-файл.
-
-Как это работает (коротко, чтобы объяснить клиенту):
-1. Скачиваем HTML-страницу обычным HTTP-запросом (requests).
-2. С помощью BeautifulSoup находим в HTML все посты и достаём
-   из них заголовок и ссылку.
-3. Записываем список постов в CSV-файл, который можно открыть
-   в Excel/Google Sheets.
-
-Использование:
-    python scraper.py
-    python scraper.py --pages 3 --output hn_data.csv
-"""
+"""Scrape Hacker News story titles and links into an atomic CSV export."""
 
 import argparse
 import csv
+import math
+import os
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
 
 BASE_URL = "https://news.ycombinator.com/"
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; PortfolioScraperBot/1.0)"
+    "User-Agent": "VantaCore-HNScraper/1.1 (+https://github.com/vantacorehq/hn-scraper)"
 }
-REQUEST_TIMEOUT = 10  # секунд
+REQUEST_TIMEOUT = (5, 15)
 
 
-def fetch_page(url: str) -> str:
-    """Скачивает HTML-страницу по ссылке и возвращает её как текст."""
-    response = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()  # выбросит ошибку, если сервер ответил не 200 OK
+def _is_hn_page_url(url: str) -> bool:
+    """Only pagination requests may target the Hacker News origin."""
+    try:
+        parsed = urlsplit(url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == "news.ycombinator.com"
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+        )
+    except ValueError:
+        return False
+
+
+def fetch_page(url: str, session=None) -> str:
+    """Fetch one Hacker News page with bounded connect/read timeouts."""
+    if not _is_hn_page_url(url):
+        raise ValueError(f"Refusing to fetch a non-Hacker-News page: {url!r}")
+    client = session if session is not None else requests
+    response = client.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
     return response.text
 
 
 def parse_stories(html: str) -> list[dict]:
-    """Находит в HTML посты и возвращает список словарей {title, link}."""
+    """Extract story title, absolute HTTP(S) URL and UTC scrape timestamp."""
     soup = BeautifulSoup(html, "html.parser")
+    scraped_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     stories = []
 
     for row in soup.select("tr.athing"):
         title_tag = row.select_one("span.titleline > a")
         if not title_tag:
-            continue  # пропускаем строки, где не нашли заголовок
+            continue
 
         title = title_tag.get_text(strip=True)
-        link = title_tag.get("href", "")
+        href = title_tag.get("href")
+        if not title or not href:
+            continue
 
-        # У постов вида "Ask HN" ссылка внутренняя (относительная),
-        # поэтому достраиваем её до полного адреса.
-        if link.startswith("item?"):
-            link = BASE_URL + link
+        link = urljoin(BASE_URL, href)
+        parsed = urlsplit(link)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            continue
+        if parsed.username is not None or parsed.password is not None:
+            continue
 
-        stories.append(
-            {
-                "title": title,
-                "link": link,
-                "scraped_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
-        )
+        stories.append({"title": title, "link": link, "scraped_at": scraped_at})
 
     return stories
 
 
 def get_next_page_url(html: str) -> str | None:
-    """Ищет на странице ссылку 'More' для перехода на следующую страницу."""
+    """Return a validated HN pagination URL, never an arbitrary external URL."""
     soup = BeautifulSoup(html, "html.parser")
     more_link = soup.select_one("a.morelink")
-    if more_link and more_link.get("href"):
-        return BASE_URL + more_link["href"]
-    return None
+    href = more_link.get("href") if more_link else None
+    if not href:
+        return None
+    url = urljoin(BASE_URL, href)
+    return url if _is_hn_page_url(url) else None
 
 
-def save_to_csv(stories: list[dict], output_path: str) -> None:
-    """Сохраняет список постов в CSV-файл."""
-    fieldnames = ["title", "link", "scraped_at"]
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(stories)
+def save_to_csv(stories: list[dict], output_path: str | Path) -> None:
+    """Atomically replace the output CSV; a failed export leaves the old file intact."""
+    output = Path(output_path).expanduser()
+    parent = output.parent.resolve(strict=True)
+    if not parent.is_dir():
+        raise NotADirectoryError(parent)
+
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{output.name}.", suffix=".tmp", dir=parent
+    )
+    try:
+        with os.fdopen(fd, "w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(
+                stream, fieldnames=["title", "link", "scraped_at"], extrasaction="ignore"
+            )
+            writer.writeheader()
+            writer.writerows(stories)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_name, output)
+    except BaseException:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        raise
 
 
-def scrape_pages(num_pages: int, delay: float) -> list[dict]:
-    """Собирает посты с нужного количества страниц HN."""
+def scrape_pages(num_pages: int, delay: float, session=None) -> list[dict]:
+    """Collect the requested number of pages; network failures abort the export.
+
+    A single requests.Session is reused for connection pooling. Callers may
+    inject a compatible session for tests or custom transport configuration.
+    """
+    if not isinstance(num_pages, int) or isinstance(num_pages, bool) or num_pages < 1:
+        raise ValueError("num_pages must be a positive integer")
+    if not math.isfinite(delay) or delay < 0:
+        raise ValueError("delay must be a finite, non-negative number")
+
     all_stories: list[dict] = []
     url = BASE_URL
+    client = session if session is not None else requests.Session()
+    close_client = session is None
 
-    for page_num in range(1, num_pages + 1):
-        print(f"Скачиваю страницу {page_num}: {url}")
-        try:
-            html = fetch_page(url)
-        except requests.RequestException as e:
-            print(f"Не удалось скачать страницу: {e}", file=sys.stderr)
-            break
+    try:
+        for page_num in range(1, num_pages + 1):
+            print(f"Скачиваю страницу {page_num}: {url}")
+            html = fetch_page(url, session=client)
+            stories = parse_stories(html)
+            print(f"  Найдено постов: {len(stories)}")
+            all_stories.extend(stories)
 
-        stories = parse_stories(html)
-        print(f"  Найдено постов: {len(stories)}")
-        all_stories.extend(stories)
+            if page_num == num_pages:
+                break
 
-        if page_num == num_pages:
-            break
+            next_url = get_next_page_url(html)
+            if not next_url:
+                print("Больше страниц нет, останавливаюсь.")
+                break
 
-        next_url = get_next_page_url(html)
-        if not next_url:
-            print("Больше страниц нет, останавливаюсь.")
-            break
-
-        url = next_url
-        time.sleep(delay)  # небольшая пауза, чтобы не спамить сервер запросами
+            url = next_url
+            if delay:
+                time.sleep(delay)
+    finally:
+        if close_client:
+            client.close()
 
     return all_stories
 
 
-def main() -> None:
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be an integer") from error
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return parsed
+
+
+def _nonnegative_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be a number") from error
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("must be finite and non-negative")
+    return parsed
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="Scrape Hacker News into a CSV file.")
-    parser.add_argument("--pages", type=int, default=1, help="Сколько страниц собрать (по умолчанию 1)")
-    parser.add_argument("--output", type=str, default="hn_data.csv", help="Имя выходного CSV-файла")
-    parser.add_argument("--delay", type=float, default=1.0, help="Пауза между запросами страниц, сек")
+    parser.add_argument("--pages", type=_positive_int, default=1, help="Pages to collect (default: 1)")
+    parser.add_argument("--output", type=str, default="hn_data.csv", help="CSV output path")
+    parser.add_argument("--delay", type=_nonnegative_float, default=1.0, help="Delay between pages in seconds")
     args = parser.parse_args()
 
-    stories = scrape_pages(args.pages, args.delay)
+    try:
+        stories = scrape_pages(args.pages, args.delay)
+        if not stories:
+            print("No stories were collected; no output file was written.", file=sys.stderr)
+            return 1
+        save_to_csv(stories, args.output)
+    except (requests.RequestException, OSError, ValueError) as error:
+        print(f"Scrape failed: {error}", file=sys.stderr)
+        return 1
 
-    if not stories:
-        print("Не удалось собрать ни одного поста.", file=sys.stderr)
-        sys.exit(1)
-
-    save_to_csv(stories, args.output)
-    print(f"\nГотово! Сохранено {len(stories)} постов в файл: {args.output}")
+    print(f"\nDone. Saved {len(stories)} stories to: {args.output}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
