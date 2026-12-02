@@ -89,14 +89,15 @@ def parse_stories(html: str) -> list[dict]:
             continue
 
         link = urljoin(BASE_URL, href)
-        parsed = urlsplit(link)
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            continue
-        if parsed.username is not None or parsed.password is not None:
-            continue
         try:
+            parsed = urlsplit(link)
+            hostname = parsed.hostname
             parsed.port
         except ValueError:
+            continue
+        if parsed.scheme not in ("http", "https") or not hostname:
+            continue
+        if parsed.username is not None or parsed.password is not None:
             continue
 
         stories.append({"title": title, "link": link, "scraped_at": scraped_at})
@@ -111,7 +112,10 @@ def get_next_page_url(html: str) -> str | None:
     href = more_link.get("href") if more_link else None
     if not href:
         return None
-    url = urljoin(BASE_URL, href)
+    try:
+        url = urljoin(BASE_URL, href)
+    except ValueError:
+        return None
     return url if _is_hn_page_url(url) else None
 
 
