@@ -19,6 +19,8 @@ HEADERS = {
     "User-Agent": "VantaCore-HNScraper/1.1 (+https://github.com/vantacorehq/hn-scraper)"
 }
 REQUEST_TIMEOUT = (5, 15)
+MAX_PAGE_BYTES = 2 * 1024 * 1024
+CHUNK_SIZE = 64 * 1024
 
 
 def _is_hn_page_url(url: str) -> bool:
@@ -42,15 +44,32 @@ def fetch_page(url: str, session=None) -> str:
         raise ValueError(f"Refusing to fetch a non-Hacker-News page: {url!r}")
     client = session if session is not None else requests
     response = client.get(
-        url, headers=HEADERS, timeout=REQUEST_TIMEOUT, allow_redirects=False
+        url,
+        headers=HEADERS,
+        timeout=REQUEST_TIMEOUT,
+        allow_redirects=False,
+        stream=True,
     )
-    if 300 <= response.status_code < 400:
-        raise requests.HTTPError(
-            f"Refusing unexpected redirect from Hacker News (HTTP {response.status_code})",
-            response=response,
-        )
-    response.raise_for_status()
-    return response.text
+    try:
+        if 300 <= response.status_code < 400:
+            raise requests.HTTPError(
+                f"Refusing unexpected redirect from Hacker News (HTTP {response.status_code})",
+                response=response,
+            )
+        response.raise_for_status()
+        body = bytearray()
+        for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
+            if not chunk:
+                continue
+            if len(body) + len(chunk) > MAX_PAGE_BYTES:
+                raise ValueError(f"Hacker News page exceeds {MAX_PAGE_BYTES} bytes")
+            body.extend(chunk)
+        encoding = response.encoding or response.apparent_encoding or "utf-8"
+        return bytes(body).decode(encoding, errors="replace")
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
 
 
 def parse_stories(html: str) -> list[dict]:
@@ -74,6 +93,10 @@ def parse_stories(html: str) -> list[dict]:
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             continue
         if parsed.username is not None or parsed.password is not None:
+            continue
+        try:
+            parsed.port
+        except ValueError:
             continue
 
         stories.append({"title": title, "link": link, "scraped_at": scraped_at})
