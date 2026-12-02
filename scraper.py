@@ -88,8 +88,8 @@ def parse_stories(html: str) -> list[dict]:
         if not title or not href:
             continue
 
-        link = urljoin(BASE_URL, href)
         try:
+            link = urljoin(BASE_URL, href)
             parsed = urlsplit(link)
             hostname = parsed.hostname
             parsed.port
