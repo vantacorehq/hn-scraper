@@ -8,17 +8,18 @@ A small Python script that collects post titles and links from the [Hacker News]
 
 ## What it does
 
-- Downloads Hacker News pages with `requests` (10 second timeout, custom User-Agent)
+- Downloads Hacker News pages through one reusable `requests.Session` (5-second connect and 15-second read timeouts)
 - Parses posts with `BeautifulSoup`: title and link for each one
-- Resolves relative links (for example Ask HN posts) to full URLs
+- Resolves relative links (for example Ask HN posts) to full URLs and ignores non-HTTP(S) story links
+- Accepts pagination only on the official Hacker News HTTPS host
 - Follows the "More" link to the next page, with a pause between requests
-- Saves the result to a CSV file with the columns `title`, `link`, `scraped_at` (UTC timestamp)
+- Atomically replaces the CSV output with the columns `title`, `link`, `scraped_at` (UTC timestamp)
 
 ## How it works
 
 ![How it works](assets/workflow.svg)
 
-If a request fails, the script stops paging and saves the posts collected up to that point. If nothing was collected, it exits with an error.
+If a request fails, the run exits with an error and leaves the previous CSV untouched. It does not silently publish a partial export. Page count and delay are validated before any requests are made.
 
 ## Install
 
@@ -52,10 +53,18 @@ The picture and the sample file show made-up example data. A real run saves the 
 | `sample_output.csv` | Sample of the output format (example data) |
 | `assets/` | Images used in this README |
 
+## Tests
+
+Run the offline parser and transport tests with:
+
+    python -m unittest -v test_scraper
+
+The suite uses a checked-in HTML fixture and an injected fake HTTP session; it does not contact Hacker News.
+
 ## Limitations
 
 - Works only with the Hacker News front page layout.
-- No automatic retries: a failed request ends the run.
+- No automatic retries: a failed request ends the run without replacing the output file.
 - Output format is CSV only.
 
 ## Need a custom scraper?
