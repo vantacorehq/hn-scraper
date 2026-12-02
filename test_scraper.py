@@ -57,6 +57,11 @@ class ScrapeSafetyTests(unittest.TestCase):
         self.assertEqual([story["title"] for story in stories], ["safe"])
         self.assertEqual(stories[0]["link"], "https://example.com/safe")
 
+    def test_fetch_rejects_non_string_urls_before_network_access(self):
+        for url in (None, 123, object()):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                fetch_page(url)
+
     def test_fetch_refuses_non_hn_hosts_before_network_access(self):
         with self.assertRaises(ValueError):
             fetch_page("https://example.net/not-hn")
@@ -86,6 +91,8 @@ class ScrapeSafetyTests(unittest.TestCase):
             scrape_pages(1, -0.1)
         with self.assertRaises(ValueError):
             scrape_pages(1, float("nan"))
+        with self.assertRaises(ValueError):
+            scrape_pages(1, True)
 
     def test_scrape_pages_reuses_injected_session_for_pagination(self):
         second_page = """
