@@ -32,13 +32,13 @@ def _is_hn_page_url(url: str) -> bool:
             and parsed.username is None
             and parsed.password is None
         )
-    except ValueError:
+    except (TypeError, ValueError):
         return False
 
 
 def fetch_page(url: str, session=None) -> str:
     """Fetch one Hacker News page with bounded connect/read timeouts."""
-    if not _is_hn_page_url(url):
+    if not isinstance(url, str) or not _is_hn_page_url(url):
         raise ValueError(f"Refusing to fetch a non-Hacker-News page: {url!r}")
     client = session if session is not None else requests
     response = client.get(
@@ -128,7 +128,12 @@ def scrape_pages(num_pages: int, delay: float, session=None) -> list[dict]:
     """
     if not isinstance(num_pages, int) or isinstance(num_pages, bool) or num_pages < 1:
         raise ValueError("num_pages must be a positive integer")
-    if not math.isfinite(delay) or delay < 0:
+    if (
+        not isinstance(delay, (int, float))
+        or isinstance(delay, bool)
+        or not math.isfinite(delay)
+        or delay < 0
+    ):
         raise ValueError("delay must be a finite, non-negative number")
 
     all_stories: list[dict] = []
