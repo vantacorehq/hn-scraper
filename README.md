@@ -8,7 +8,7 @@ A small Python script that collects post titles and links from the [Hacker News]
 
 ## What it does
 
-- Downloads Hacker News pages through one reusable `requests.Session` (5-second connect and 15-second read timeouts)
+- Downloads Hacker News pages through one reusable `requests.Session` (5-second connect and 15-second read timeouts); streams 64 KiB chunks and caps each decoded page at 2 MiB
 - Parses posts with `BeautifulSoup`: title and link for each one
 - Resolves relative links (for example Ask HN posts) to full URLs and ignores non-HTTP(S) story links
 - Accepts pagination only on the official Hacker News HTTPS host
