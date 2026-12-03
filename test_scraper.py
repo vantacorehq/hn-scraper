@@ -137,6 +137,9 @@ class ScrapeSafetyTests(unittest.TestCase):
     def test_scrape_pages_reuses_injected_session_for_pagination(self):
         second_page = """
         <tr class="athing">
+          <span class="titleline"><a href="https://example.com/offline-parser">Duplicate from page one</a></span>
+        </tr>
+        <tr class="athing">
           <span class="titleline"><a href="https://example.com/second">Second page</a></span>
         </tr>
         """
@@ -178,6 +181,7 @@ class ScrapeSafetyTests(unittest.TestCase):
         self.assertTrue(all(call[3] is False for call in session.calls))
         self.assertTrue(all(call[4] is True for call in session.calls))
         self.assertEqual(len(stories), 4)
+        self.assertEqual(len({story["link"] for story in stories}), 4)
 
 
 if __name__ == "__main__":
