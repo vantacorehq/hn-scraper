@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import errno
 import math
 import os
 import sys
@@ -119,6 +120,20 @@ def get_next_page_url(html: str) -> str | None:
     return url if _is_hn_page_url(url) else None
 
 
+def _fsync_directory(directory: Path) -> None:
+    if os.name != "posix":
+        return
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        if error.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EBADF):
+            raise
+
+
 def save_to_csv(stories: list[dict], output_path: str | Path) -> None:
     """Atomically replace the output CSV; a failed export leaves the old file intact."""
     output = Path(output_path).expanduser()
@@ -139,6 +154,7 @@ def save_to_csv(stories: list[dict], output_path: str | Path) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_name, output)
+        _fsync_directory(parent)
     except BaseException:
         try:
             os.unlink(temporary_name)
@@ -164,6 +180,7 @@ def scrape_pages(num_pages: int, delay: float, session=None) -> list[dict]:
         raise ValueError("delay must be a finite, non-negative number")
 
     all_stories: list[dict] = []
+    seen_links: set[str] = set()
     url = BASE_URL
     client = session if session is not None else requests.Session()
     close_client = session is None
@@ -173,8 +190,13 @@ def scrape_pages(num_pages: int, delay: float, session=None) -> list[dict]:
             print(f"Скачиваю страницу {page_num}: {url}")
             html = fetch_page(url, session=client)
             stories = parse_stories(html)
-            print(f"  Найдено постов: {len(stories)}")
-            all_stories.extend(stories)
+            unique_stories = []
+            for story in stories:
+                if story["link"] not in seen_links:
+                    seen_links.add(story["link"])
+                    unique_stories.append(story)
+            print(f"  Найдено постов: {len(stories)} ({len(unique_stories)} новых)")
+            all_stories.extend(unique_stories)
 
             if page_num == num_pages:
                 break
