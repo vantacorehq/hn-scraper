@@ -14,6 +14,7 @@ A small Python script that collects post titles and links from the [Hacker News]
 - Accepts pagination only on the official Hacker News HTTPS host
 - Follows the "More" link to the next page, with a pause between requests
 - Atomically replaces the CSV output with the columns `title`, `link`, `scraped_at` (UTC timestamp)
+- Neutralizes spreadsheet-formula prefixes in untrusted text fields before CSV export, so story titles or URLs beginning with formula characters are treated as text when opened in spreadsheet software
 
 ## How it works
 
@@ -65,7 +66,7 @@ The suite uses a checked-in HTML fixture and an injected fake HTTP session; it d
 
 - Works only with the Hacker News front page layout.
 - No automatic retries: a failed request ends the run without replacing the output file.
-- Output format is CSV only.
+- Output format is CSV only. Formula-like text values are prefixed safely in the exported CSV; ordinary values are preserved.
 
 ## Need a custom scraper?
 
