@@ -134,6 +134,16 @@ def _fsync_directory(directory: Path) -> None:
             raise
 
 
+def _spreadsheet_safe(value):
+    """Prevent untrusted text from being interpreted as a spreadsheet formula."""
+    if not isinstance(value, str):
+        return value
+    probe = value.lstrip(" \t\r\n")
+    if probe.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + value
+    return value
+
+
 def save_to_csv(stories: list[dict], output_path: str | Path) -> None:
     """Atomically replace the output CSV; a failed export leaves the old file intact."""
     output = Path(output_path).expanduser()
@@ -150,7 +160,10 @@ def save_to_csv(stories: list[dict], output_path: str | Path) -> None:
                 stream, fieldnames=["title", "link", "scraped_at"], extrasaction="ignore"
             )
             writer.writeheader()
-            writer.writerows(stories)
+            writer.writerows(
+                {key: _spreadsheet_safe(value) for key, value in story.items()}
+                for story in stories
+            )
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_name, output)
