@@ -1,10 +1,12 @@
 """Offline parser checks. The fixture is checked in; nothing is downloaded."""
 import unittest
+import csv
+import tempfile
 
 import requests
 from pathlib import Path
 
-from scraper import BASE_URL, MAX_PAGE_BYTES, fetch_page, get_next_page_url, parse_stories, scrape_pages
+from scraper import BASE_URL, MAX_PAGE_BYTES, fetch_page, get_next_page_url, parse_stories, scrape_pages, save_to_csv
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "hn_frontpage.html"
 
@@ -182,6 +184,27 @@ class ScrapeSafetyTests(unittest.TestCase):
         self.assertTrue(all(call[4] is True for call in session.calls))
         self.assertEqual(len(stories), 4)
         self.assertEqual(len({story["link"] for story in stories}), 4)
+
+
+    def test_csv_export_neutralizes_spreadsheet_formulas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "stories.csv"
+            save_to_csv(
+                [
+                    {"title": "=1+1", "link": "https://example.com", "scraped_at": "now"},
+                    {"title": "  @SUM(A1:A2)", "link": "+cmd", "scraped_at": "now"},
+                    {"title": "Ordinary title", "link": "https://safe.example", "scraped_at": "now"},
+                ],
+                output,
+            )
+            with output.open(newline="", encoding="utf-8") as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual(rows[0]["title"], "'=1+1")
+            self.assertEqual(rows[1]["title"], "'  @SUM(A1:A2)")
+            self.assertEqual(rows[1]["link"], "'+cmd")
+            self.assertEqual(rows[2]["title"], "Ordinary title")
+
+
 
 
 if __name__ == "__main__":
